@@ -1,95 +1,80 @@
-# Protean Geo-Analytics Platform: The Geologist's Co-Pilot 🌍⛏️
+# Protean: Seismic Fault Segmentation with a U-Net and a Graph Network
 
-> **A Neuro-Symbolic AI Architecture for Automated Seismic Interpretation & Risk Assessment.**
+Protean finds faults in 2D seismic slices and turns them into a graph, so that each part of a fault can be checked by its geometry. It uses data from the Gullfaks field in the North Sea and comes with a Streamlit app.
 
-![Python](https://img.shields.io/badge/Python-3.8%2B-blue)
-![PyTorch](https://img.shields.io/badge/PyTorch-Deep%20Learning-red)
-![PyG](https://img.shields.io/badge/PyG-Graph%20Neural%20Networks-green)
-![Streamlit](https://img.shields.io/badge/Streamlit-Web%20App-orange)
+![Gullfaks seismic slice](notebook/Gullfaks_Preview.png)
 
-## Executive Summary
-The **Protean Geo-Analytics Platform** aims to re-engineer the time-consuming process of Seismic Interpretation in the Oil & Gas industry. Conventional manual fault picking is subjective and takes months. While standard Deep Learning (Computer Vision) offers speed, it acts as a "black box," lacking the logical reasoning required for safety-critical operations.
+## How it works
 
-This project closes the gap by deploying a **Neuro-Symbolic Architecture**:
-1.  **Perception ("The Artist"):** A Stabilized Attention U-Net that segments seismic faults from raw amplitude images.
-2.  **Reasoning ("The Engineer"):** A Graph Neural Network (GNN) that translates pixel predictions into topological representations to determine physical connectivity and leakage risk.
+```mermaid
+graph LR
+    A["SEG-Y volume and<br/>fault sticks"] --> B["Image and mask pairs"]
+    B --> C["U-Net<br/>fault probability"]
+    C --> D["Skeleton<br/>1 pixel wide"]
+    D --> E["KDTree graph<br/>pixels as nodes"]
+    E --> F["Graph attention network<br/>node flags"]
+```
 
-The system moves beyond simple edge detection to assess dip angles, connection to reservoir seals, and fluid transfer potential, calibrated against real-world Petrel well data.
+1. **Data:** fault sticks (X, Y, time) are matched to seismic traces to make image and mask pairs. The recording delay in the SEG-Y header is used to line up the time axis.
+2. **Segmentation:** a U-Net with batch normalisation predicts a fault probability for each pixel at 128x128.
+3. **Graph:** the predicted mask is thinned to a skeleton. Nearby pixels are joined with a KDTree search.
+4. **Node flags:** a two-layer graph attention network (GAT) flags nodes that are both deep and steep.
 
----
+## Problems solved
 
-## System Architecture
+| Problem | Fix |
+|---|---|
+| Thin faults vanished when slices were resized to 128x128 | 3x3 dilation of the masks |
+| Very few fault pixels compared with background | Weighted BCE loss (fault weight 10) |
+| Fault labels did not line up with the seismic image | Read the recording delay from the SEG-Y header |
+| Empty masks crashed the graph step | The pipeline skips the graph when no fault is found |
 
-### 1. The Data Factory (Input Layer)
-* **Seismic Volume:** Gullfaks Field (North Sea).
-* **Coordinate Translator:** Custom algorithms to map Real-World Coordinates (Meters X/Y) to Image Coordinates (Trace/Pixel), solving severe domain mismatches.
-* **Preprocessing:** Robust IQR Normalization and Mask Dilation (3x3 kernel) to prevent "vanishing signals" on thin faults.
+## Status and limits
 
-### 2. "The Artist" (Visual Engine)
-* **Model:** Stabilized U-Net with `nn.BatchNorm2d` to handle high-variance amplitude data.
-* **Optimization:** Weighted Binary Cross Entropy (BCE) Loss (pos_weight=10.0) to solve the 99% background vs. 1% fault class imbalance.
-* **Output:** Probability segmentation masks.
+This is a prototype. Please read these points before using the results.
 
-### 3. "The Engineer" (Physics Engine)
-* **Pipeline:** Skeletonization (scikit-image) $\rightarrow$ Pruning $\rightarrow$ KDTree Edge Creation $\rightarrow$ Graph Construction.
-* **Model:** Graph Attention Network (FaultGAT) using Multi-Head Attention.
-* **Physics Logic:** Implements **Andersonian Fault Theory**.
-    * *Nodes:* Carry Depth, Dip, and Amplitude features.
-    * *Edges:* Represent physical connectivity.
-    * *Risk Assessment:* Flags nodes as **Critical** if they are Vertical (Dip > 0.8) AND puncture the Reservoir Seal (-1783.84m Base Cretaceous).
+- **No held-out score yet.** The U-Net was trained on all the slices. Its loss fell to 0.083 after 30 epochs, but this is training loss and does not measure accuracy on new data.
+- **Slices overlap.** They come from one volume with a small step, so a fair test needs a split by area, not a random split.
+- **The GAT learned a rule, not real risk.** It was trained on one synthetic mask with a vertical and a horizontal line, labelled by a depth and steepness rule. Its flags are not a measured leakage risk.
+- **The amplitude input to the GAT is a constant placeholder.**
+- **The text report in the app is a fixed template** filled with values from the graph. It must not be used for drilling decisions.
 
-### 4. Web Deployment
-* **Interface:** Streamlit-based "Reality Ensemble Engine."
-* **Features:** Real-time visualization of Input, Segmentation, and Risk Map.
-* **Offline Reporting:** Automated generation of operational logs without external API dependencies.
+## Run the app
 
----
-
-##  Key Engineering Challenges & Solutions
-
-### The "Vanishing Signal"
-* **Problem:** 1-pixel wide faults disappeared when resizing 1000px images to 128px for the U-Net.
-* **Solution:** Implemented **Mask Dilation** on training labels before downsampling to artificially thicken faults, ensuring features survived the resize operation.
-
-### The "Empty Graph" Crash
-* **Problem:** When the U-Net correctly predicted "No Faults" (clean rock), the Skeletonization algorithm returned an empty set, causing the GAT data loader to crash (division by zero).
-* **Solution:** Implemented **Strict Guard Clauses**. The pipeline detects empty masks and bypasses GAT inference, automatically marking the sector as "Safe."
-
-### The Sobel Filter Crisis (Pipeline Parity)
-* **Problem:** The deployed web app performed poorly compared to training notebooks. Investigation revealed the training loader implicitly used a Sobel filter while production used raw data.
-* **Solution:** Abandoned the Sobel filter entirely. Switched to **Robust IQR Normalization** for both training and inference to preserve low-frequency geological textures.
-
-### The Vertical Depth Mismatch
-* **Problem:** Fault labels appeared to be 7km away from the seismic image.
-* **Solution:** Forensic analysis of SEGY headers revealed a recording delay. We parsed the `DelayRecordingTime` (1398ms) to align the image window (1398-2306ms) with the fault depth range (1688-2085ms).
-
----
-
-## Validation Strategy
-
-We employ a three-pillared validation strategy:
-
-1.  **Quantitative:** * BCE Loss reduced from 1.07 to **0.35**.
-    * Adjusted Recall using a "Tolerance Zone" to account for 1-pixel variations.
-2.  **Physics "Sanity Check":**
-    * Synthetic probe tests confirmed the GNN correctly identifies Horizontal lines as *Safe* (Class 0) and Vertical lines as *Risk* (Class 1).
-3.  **Geological Context:**
-    * **Juxtaposition Analysis:** Validated against Petrel Well Tops.
-    * **Basin Classification:** Correctly ignores low-angle Thrust faults in an Extensional Basin context.
-
----
-
-## Installation & Usage
-
-### Prerequisites
-* Python 3.8+
-* CUDA-enabled GPU (recommended for training)
-
-### 1. Run 
 ```bash
-git clone [https://github.com/yourusername/protean-geo-analytics.git](https://github.com/yourusername/protean-geo-analytics.git)
-cd protean-geo-analytics
+git clone https://github.com/Lakshya44444/byop_final
+cd byop_final
 pip install -r requirements.txt
-streamlit run app.py
+```
 
+The app needs the image slices in `dataset_final/`. They are in the earlier repository:
 
+```bash
+git clone https://github.com/Lakshya44444/protean_geo_platform
+cp -r protean_geo_platform/notebook/dataset_final .
+streamlit run app_f.py
+```
+
+The app shows the seismic slice, derived attributes (phase, relative impedance, entropy), the fault map and the fault graph. The Base Cretaceous depth is read from the well tops file.
+
+## Files
+
+| Path | Content |
+|---|---|
+| `app_f.py` | Streamlit app |
+| `model_utils.py` | Model classes and graph building |
+| `notebook/01_Data_Engineering.ipynb` | SEG-Y and fault sticks to image pairs |
+| `notebook/02_Model_Training.ipynb` | U-Net and GAT training |
+| `notebook/FINAL.IPYNB` | Final 30-epoch training and full pipeline |
+| `*.pth` | Saved weights |
+| `Well Tops/` | Well tops exported from Petrel |
+
+## Next steps
+
+- Split the volume by area and report Dice, IoU and recall on unseen slices
+- Compare with a simple baseline such as a coherence attribute
+- Replace the synthetic graph labels with interpreted faults
+
+## Author
+
+Lakshya Gupta, Geological Technology, IIT Roorkee
